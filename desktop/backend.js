@@ -160,12 +160,17 @@ class Backend {
         apiKeys,
         resume,
         jobDescription,
-        // Provider settings
-        provider: 'cerebras',
-        apiKey: getFirstKey(apiKeys.cerebras),
-        model: 'gpt-oss-120b',
-        sttProvider: 'groq',
-        sttModel: 'whisper-large-v3-turbo',
+        // Provider settings - OpenAI is the fastest provider the user has a
+        // key for, and its key also covers Whisper STT (no extra key needed).
+        provider: 'openai',
+        apiKey: getFirstKey(apiKeys.openai)
+          || getFirstKey(apiKeys.openrouter)
+          || getFirstKey(apiKeys.gemini)
+          || getFirstKey(apiKeys.cerebras)
+          || getFirstKey(apiKeys.groq),
+        model: 'gpt-4o-mini',
+        sttProvider: getFirstKey(apiKeys.openai) ? 'openai' : 'groq',
+        sttModel: getFirstKey(apiKeys.openai) ? 'whisper-1' : 'whisper-large-v3-turbo',
         autoAnswer: true,
       };
 
@@ -452,12 +457,15 @@ class Backend {
     const keys = this.config?.apiKeys || {};
     const first = (value) => Array.isArray(value) ? value[0] : value;
     const candidates = [];
+    // Fastest first: OpenAI direct (no routing hop). Falls back through the
+    // user's other keys in order.
+    if (first(keys.openai)) candidates.push({ provider: 'openai', apiKey: first(keys.openai), model: 'gpt-4o-mini' });
     if (keys.cerebras?.[0]) candidates.push({ provider: 'cerebras', apiKey: keys.cerebras[0], model: 'gpt-oss-120b' });
     // The second Cerebras key is reserved for the requested image role. GPT-OSS
     // is text-only, so actual screenshots use a vision-capable provider below.
     if (keys.cerebras?.[2]) candidates.push({ provider: 'cerebras', apiKey: keys.cerebras[2], model: 'gpt-oss-120b' });
     if (first(keys.gemini)) candidates.push({ provider: 'gemini', apiKey: first(keys.gemini), model: 'gemini-3.5-flash-lite' });
-    if (first(keys.openrouter)) candidates.push({ provider: 'openrouter', apiKey: first(keys.openrouter), model: 'openai/gpt-oss-120b' });
+    if (first(keys.openrouter)) candidates.push({ provider: 'openrouter', apiKey: first(keys.openrouter), model: 'openai/gpt-4o-mini' });
     return candidates;
   }
 
@@ -606,6 +614,7 @@ class Backend {
     return [
       keys.cerebras?.[1] && { provider: 'cerebras', model: 'gemma-4-31b', apiKey: keys.cerebras[1] },
       keys.cerebras?.[2] && { provider: 'cerebras', model: 'gemma-4-31b', apiKey: keys.cerebras[2] },
+      first(keys.openai) && { provider: 'openai', model: 'gpt-4o', apiKey: first(keys.openai) },
       first(keys.gemini) && { provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: first(keys.gemini) },
       first(keys.openrouter) && { provider: 'openrouter', model: 'google/gemini-2.5-flash', apiKey: first(keys.openrouter) },
     ].filter(Boolean);
@@ -617,8 +626,9 @@ class Backend {
     return [
       keys.cerebras?.[1] && { provider: 'cerebras', model: 'gpt-oss-120b', apiKey: keys.cerebras[1] },
       keys.cerebras?.[2] && { provider: 'cerebras', model: 'gpt-oss-120b', apiKey: keys.cerebras[2] },
+      first(keys.openai) && { provider: 'openai', model: 'gpt-4o', apiKey: first(keys.openai) },
       first(keys.gemini) && { provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: first(keys.gemini) },
-      first(keys.openrouter) && { provider: 'openrouter', model: 'openai/gpt-oss-120b', apiKey: first(keys.openrouter) },
+      first(keys.openrouter) && { provider: 'openrouter', model: 'openai/gpt-4o', apiKey: first(keys.openrouter) },
     ].filter(Boolean);
   }
 
@@ -665,7 +675,7 @@ class Backend {
       const dataUrl = thumbnail.toDataURL();
       const size = thumbnail.getSize();
       this.send('answer-chunk', `✓ Screen captured (${size.width}x${size.height})\n\n`);
-      this.send('answer-chunk', '👁 Reading the screen with Gemma...\n\n');
+      this.send('answer-chunk', 'Reading the screen...\n\n');
 
       // Stage 1: vision models only extract the task. They do not design or code.
       const extractionPrompt = [
@@ -690,9 +700,7 @@ class Backend {
         { temperature: 0.1, max_tokens: 2400, signal: abortController.signal },
       );
 
-      this.send('answer-chunk', `🧠 Solving with gpt-oss-120b...\n\n`);
-
-      // Stage 2: a stronger text/coding model reasons over Gemma's transcription.
+      // Stage 2: a stronger text/coding model reasons over the transcription.
       const solutionMessages = [
         { role: 'system', content: this.buildSystemPrompt() },
         {
@@ -713,6 +721,7 @@ class Backend {
       let lastError;
       for (const candidate of this.getScreenAnswerCandidates()) {
         try {
+          this.send('answer-chunk', `Solving with ${candidate.model}...\n\n`);
           let fullAnswer = '';
           const stream = createProvider(candidate.provider, candidate.apiKey).streamChat(solutionMessages, {
             model: candidate.model,
@@ -759,7 +768,20 @@ class Backend {
       // Decode base64 to Buffer (Node.js)
       const audioBuffer = Buffer.from(base64Wav, 'base64');
 
-      // Use Groq Whisper for transcription
+      // Use OpenAI Whisper when an OpenAI key exists (fastest option covered
+      // by the user's keys); otherwise fall back to Groq Whisper.
+      const openaiKeys = this.config.apiKeys?.openai;
+      const openaiKey = Array.isArray(openaiKeys) ? openaiKeys[0] : openaiKeys;
+      const groqKeys = this.config.apiKeys?.groq;
+      const groqKey = Array.isArray(groqKeys) ? groqKeys[0] : groqKeys;
+      const useOpenai = !!openaiKey;
+      const apiKey = useOpenai ? openaiKey : groqKey;
+      if (!apiKey) throw new Error('No OpenAI or Groq key configured for Whisper transcription');
+      const sttUrl = useOpenai
+        ? 'https://api.openai.com/v1/audio/transcriptions'
+        : 'https://api.groq.com/openai/v1/audio/transcriptions';
+      const sttModel = useOpenai ? 'whisper-1' : 'whisper-large-v3-turbo';
+
       const { default: fetch } = await import('node-fetch');
       const FormData = (await import('form-data')).default;
 
@@ -768,16 +790,11 @@ class Backend {
         filename: 'audio.wav',
         contentType: 'audio/wav',
       });
-      form.append('model', 'whisper-large-v3-turbo');
+      form.append('model', sttModel);
       form.append('response_format', 'json');
       form.append('language', 'en');
 
-      // Speech-to-text still uses Groq Whisper; do not pass the Cerebras answer key.
-      const groqKeys = this.config.apiKeys?.groq;
-      const apiKey = Array.isArray(groqKeys) ? groqKeys[0] : groqKeys;
-      if (!apiKey) throw new Error('No Groq key configured for Whisper transcription');
-
-      const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      const response = await fetch(sttUrl, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${apiKey}`,
@@ -787,7 +804,7 @@ class Backend {
 
       if (!response.ok) {
         const error = await response.text();
-        throw new Error(`Groq Whisper error: ${response.status} - ${error}`);
+        throw new Error(`Whisper error: ${response.status} - ${error}`);
       }
 
       const result = await response.json();
