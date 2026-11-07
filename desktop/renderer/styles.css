@@ -18,7 +18,6 @@ body {
 /* Only the header bar is draggable */
 .ic-bar {
   -webkit-app-region: drag;
-  cursor: move; /* Show move cursor only on header */
 }
 
 /* Everything else is NOT draggable and shows normal cursor */
@@ -27,12 +26,10 @@ button, input, .ic-card, .ic-actions, .ic-live, .ic-manual, .ic-transparency {
   cursor: default;
 }
 
-button {
-  cursor: pointer !important; /* Pointer cursor for buttons */
-}
-
-input[type="range"] {
-  cursor: pointer !important; /* Pointer cursor for slider */
+/* Always the plain arrow cursor, never a hand/move/text cursor */
+*, *::before, *::after,
+button, input, input[type="range"], a, label, select, textarea {
+  cursor: default !important;
 }
 
 #ic-root {
@@ -155,6 +152,7 @@ button.ic-danger:hover:not(:disabled) {
 /* Actions row */
 .ic-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   background: rgba(21, 27, 37, 0.65);
@@ -321,6 +319,76 @@ button.ic-danger:hover:not(:disabled) {
 .ic-body strong {
   color: var(--ic-accent-2);
   font-weight: 700;
+}
+
+/* Copyable page-content panel (Feature 2) */
+.ic-md {
+  background: rgba(21, 27, 37, 0.70);
+  border: 1px solid var(--ic-border);
+  border-radius: 10px;
+  padding: 10px;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 160px;
+  overflow: hidden;
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+}
+
+.ic-md:not([data-empty="1"]) {
+  display: flex;
+}
+
+.ic-md-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ic-md-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ic-accent-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+
+#ic-md-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  opacity: 0.6;
+}
+
+#ic-md-close:hover {
+  opacity: 1;
+}
+
+.ic-md textarea {
+  flex: 1;
+  width: 100%;
+  resize: none;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--ic-border);
+  border-radius: 6px;
+  padding: 10px;
+  color: var(--ic-fg);
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+  overflow: auto;
+}
+
+.ic-md textarea:focus {
+  outline: none;
+  border-color: var(--ic-accent);
 }
 
 /* Manual input */

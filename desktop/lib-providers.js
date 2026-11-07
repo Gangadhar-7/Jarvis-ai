@@ -348,9 +348,99 @@ class GeminiProvider {
   }
 }
 
+// ─── Anthropic provider ───────────────────────────────────────────────────────
+class AnthropicProvider {
+  constructor(apiKey) {
+    this.apiKey = apiKey;
+    this.baseUrl = 'https://api.anthropic.com/v1';
+  }
+
+  // Convert OpenAI-style messages into the Messages API shape: system is a
+  // top-level field and images use base64 "source" blocks.
+  _formatMessages(messages) {
+    const system = [];
+    const out = [];
+    for (const m of messages) {
+      if (m.role === 'system') {
+        system.push(typeof m.content === 'string' ? m.content : m.content.map(p => p.text || '').join('\n'));
+        continue;
+      }
+      let content;
+      if (typeof m.content === 'string') {
+        content = m.content;
+      } else {
+        content = [];
+        for (const part of m.content) {
+          if (part.type === 'text') {
+            content.push({ type: 'text', text: part.text });
+          } else if (part.type === 'image_url') {
+            const dataUrl = part.image_url.url || '';
+            const mediaType = (/^data:(image\/[a-z+.-]+);base64,/i.exec(dataUrl) || [])[1] || 'image/png';
+            const data = dataUrl.includes('base64,') ? dataUrl.split('base64,')[1] : dataUrl;
+            content.push({ type: 'image', source: { type: 'base64', media_type: mediaType, data } });
+          }
+        }
+      }
+      const role = m.role === 'assistant' ? 'assistant' : 'user';
+      const last = out[out.length - 1];
+      if (last && last.role === role) {
+        // The API requires alternating roles; merge consecutive same-role turns.
+        const toBlocks = (c) => typeof c === 'string' ? [{ type: 'text', text: c }] : c;
+        last.content = [...toBlocks(last.content), ...toBlocks(content)];
+      } else {
+        out.push({ role, content });
+      }
+    }
+    return { system: system.join('\n\n'), messages: out };
+  }
+
+  async *streamChat(messages, { model, temperature = 0.3, max_tokens = 1024, signal }) {
+    const { system, messages: formatted } = this._formatMessages(messages);
+    const payload = { model, max_tokens, stream: true, messages: formatted };
+    // Claude 5 models reject `temperature`; only Haiku 4.x still accepts it.
+    if (/haiku/i.test(model)) payload.temperature = temperature;
+    if (system) payload.system = system;
+
+    const response = await fetch(`${this.baseUrl}/messages`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': this.apiKey,
+        'anthropic-version': '2023-06-01',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new LLMHttpError({ status: response.status, provider: 'Anthropic', model, body: text, retryAfterHeader: response.headers.get('retry-after') });
+    }
+
+    let buffer = '';
+    for await (const chunk of response.body) {
+      buffer += chunk.toString();
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        const match = SSE_LINE.exec(line.trim());
+        if (!match || match[1] === '[DONE]') continue;
+        try {
+          const evt = JSON.parse(match[1]);
+          if (evt.type === 'content_block_delta' && evt.delta?.type === 'text_delta' && evt.delta.text) yield evt.delta.text;
+          else if (evt.type === 'error') throw new Error(evt.error?.message || 'Anthropic stream error');
+        } catch (error) {
+          if (error.message && !(error instanceof SyntaxError)) throw error;
+          console.error('[Anthropic] Parse error:', error);
+        }
+      }
+    }
+  }
+}
+
 // ─── Factory ──────────────────────────────────────────────────────────────────
 function createProvider(providerName, apiKey) {
   switch (providerName.toLowerCase()) {
+    case 'anthropic': return new AnthropicProvider(apiKey);
     case 'cerebras': return new CerebrasProvider(apiKey);
     case 'groq': return new GroqProvider(apiKey);
     case 'openai': return new OpenAIProvider(apiKey);

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, clipboard } = require('electron');
 
 // Expose controlled API to renderer process
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -26,6 +26,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   
   // Screen capture
   analyseScreen: () => ipcRenderer.invoke('analyse-screen'),
+  analyseWebpage: () => ipcRenderer.invoke('analyse-webpage'),
+
+  // Live page reading (UI Automation, no new tab/window)
+  readLivePage: () => ipcRenderer.invoke('read-live-page'),
+  getPageMarkdown: () => ipcRenderer.invoke('get-page-markdown'),
+
+  // Clipboard (reliable copy from a file:// renderer)
+  copyText: (text) => {
+    try { clipboard.writeText(String(text == null ? '' : text)); return true; }
+    catch { return false; }
+  },
   
   // Audio transcription
   transcribeAudio: (base64Wav) => ipcRenderer.invoke('transcribe-audio', base64Wav),

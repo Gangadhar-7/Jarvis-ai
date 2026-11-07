@@ -11,6 +11,8 @@ Electron-based interview copilot with **screen-share invisibility** via `setCont
 - ✅ **Automatic audio capture** from system audio via screen share API
 - ✅ **Speech-to-text** (Groq Whisper) with smart VAD
 - ✅ **Manual text input** for testing and in-person interviews
+- ✅ **Read Page (live)** - reads the page already open in your browser straight from the OS accessibility tree (Windows UI Automation). No new tab/window, no screenshot. Sees the real logged-in / dynamically-rendered page and solves it.
+- ✅ **Copy Page** - exports the live page content as copyable Markdown, even when the page blocks text selection / copy-paste on the frontend.
 
 ## Quick Start
 
@@ -77,6 +79,23 @@ npm run dev
 2. **LLM analyzes** visible code/questions
 3. **Provides direct solutions** (not just descriptions)
 
+### Live Page Reading (no new tab, backend-based):
+
+These two actions read the page **already open in your browser** via Windows UI
+Automation (the same accessibility layer screen readers use). They do **not**
+open a new tab/window, take a screenshot, or rely on the page's own DOM — so they
+work on logged-in / dynamic pages and bypass pages that block copy/paste.
+
+1. **Click "Read Page"** (needs an active session) - Reads the live page content
+   from your front-most browser and solves/answers it, streaming into the card.
+2. **Click "Copy Page"** (works any time) - Reads the same live content and shows
+   it as Markdown in a panel. Hit **📋 Copy** to put it on your clipboard, even if
+   the page forbids selecting or copying its text.
+
+> Best on Chromium-based browsers (Chrome, Edge, Brave) — their UI Automation
+> support is strong. Firefox exposes less. Nothing is shown on screen; the read
+> runs in a hidden background process.
+
 ## Screen-Share Invisibility Test
 
 1. Open the app
@@ -124,8 +143,10 @@ Same files, no duplication!
 - [x] Answer rendering
 - [ ] System audio capture (pending Windows audio loopback)
 - [ ] STT (Groq Whisper, AssemblyAI, OpenAI Whisper)
-- [ ] Vision analysis (screenshot + vision model)
-- [ ] Markdown code block rendering
+- [x] Vision analysis (screenshot + vision model)
+- [x] Markdown code block rendering
+- [x] Live page reading via UI Automation (Read Page / Copy Page) — no new tab, bypasses copy-locks
+- [x] Playwright end-to-end tests (`npm run test:e2e`)
 
 ## Architecture
 
@@ -134,13 +155,33 @@ desktop/
 ├── main.js              # Main process (window + IPC)
 ├── backend.js           # Session state + LLM logic
 ├── lib-providers.js     # LLM providers (Groq, OpenAI, OpenRouter)
+├── webpage.js           # Live page reader (UI Automation) + hidden-window reader
 ├── preload.js           # Context bridge (renderer ↔ main)
 ├── renderer/
 │   ├── index.html       # UI
 │   ├── app.js           # Renderer logic
 │   └── styles.css       # Dark UI theme
+├── test/
+│   ├── e2e-live-page.js # Playwright E2E for Read Page / Copy Page
+│   └── uia-test-page.html
 └── package.json
 ```
+
+## End-to-End Testing
+
+A Playwright E2E test drives the real app and verifies both live-page features
+on a copy-protected local page and on a genuine site (Wikipedia):
+
+```bash
+cd desktop
+npm install          # installs playwright (devDependency)
+npm run test:e2e
+```
+
+Requirements: **Microsoft Edge** installed (the test's host browser — Playwright's
+bundled Chromium does not expose the native UI Automation provider that real
+Chrome/Edge do), network access for the Wikipedia portion, and a valid
+`api-keys.json` for the Read Page (model) portion.
 
 ## Recommended Workflow
 

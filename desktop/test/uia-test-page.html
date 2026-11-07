@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>UIA Live Read E2E</title>
+  <style>
+    html, body { user-select: none; -webkit-user-select: none; }
+    body { font-family: Segoe UI, sans-serif; padding: 24px; background:#fff; color:#111; }
+    pre { background:#f4f4f4; padding:12px; }
+  </style>
+</head>
+<body oncopy="return false" oncontextmenu="return false" onselectstart="return false">
+  <h1>Interview Copilot Live Read Test</h1>
+  <p>MARKER_STATIC_8842: this paragraph is copy-protected (user-select:none, oncopy blocked) so the frontend cannot copy it.</p>
+  <p>Ordinary visible paragraph with some words to read.</p>
+  <pre id="code">def two_sum(nums, target):
+    seen = {}
+    for i, n in enumerate(nums):
+        if target - n in seen:
+            return [seen[target - n], i]
+        seen[n] = i</pre>
+  <div id="dyn">loading...</div>
+  <script>
+    document.addEventListener('copy', function (e) { e.preventDefault(); });
+    setTimeout(function () {
+      document.getElementById('dyn').textContent =
+        'MARKER_DYNAMIC_7310: this text was injected by JavaScript after load.';
+    }, 300);
+  </script>
+</body>
+</html>

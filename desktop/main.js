@@ -140,6 +140,26 @@ function createWindow() {
   // Initialize backend
   backend = new Backend(mainWindow);
 
+  let zoomFactor = 1.0;
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const ctrl = input.control || input.meta;
+    if (!ctrl) return;
+    if (input.key === '=' || input.key === '+') {
+      zoomFactor = Math.min(2.5, +(zoomFactor + 0.1).toFixed(2));
+      mainWindow.webContents.setZoomFactor(zoomFactor);
+      event.preventDefault();
+    } else if (input.key === '-') {
+      zoomFactor = Math.max(0.5, +(zoomFactor - 0.1).toFixed(2));
+      mainWindow.webContents.setZoomFactor(zoomFactor);
+      event.preventDefault();
+    } else if (input.key === '0') {
+      zoomFactor = 1.0;
+      mainWindow.webContents.setZoomFactor(zoomFactor);
+      event.preventDefault();
+    }
+  });
+
   mainWindow.loadFile('renderer/index.html');
 
   mainWindow.once('ready-to-show', () => {
@@ -269,6 +289,20 @@ ipcMain.handle('abort-answer', async () => {
 
 ipcMain.handle('analyse-screen', async () => {
   return await backend.analyseScreen();
+});
+
+ipcMain.handle('analyse-webpage', async () => {
+  return await backend.analyseWebpage();
+});
+
+// Read the LIVE page open in the browser (no new tab) and solve it.
+ipcMain.handle('read-live-page', async () => {
+  return await backend.analyseLivePage();
+});
+
+// Read the LIVE page and return it as copyable Markdown (no AI).
+ipcMain.handle('get-page-markdown', async () => {
+  return await backend.getPageMarkdown();
 });
 
 ipcMain.handle('transcribe-audio', async (_event, base64Wav) => {

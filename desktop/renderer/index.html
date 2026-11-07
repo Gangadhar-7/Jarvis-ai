@@ -27,7 +27,21 @@
     <div class="ic-actions">
       <button id="ic-answer" class="ic-primary" title="Generate answer">Answer Question</button>
       <button id="ic-analyse" title="Analyse screen">Analyse Screen</button>
+      <button id="ic-analyse-web" title="Read the open browser page in the background and solve it">Analyse Webpage</button>
+      <button id="ic-read-page" title="Read the LIVE page open in your browser (no new tab) via the backend and solve it">Read Page</button>
+      <button id="ic-copy-page" title="Copy the LIVE page content as Markdown — works even if the page blocks copy/paste">Copy Page</button>
       <span class="ic-spacer" id="ic-status">Inactive</span>
+    </div>
+
+    <!-- Copyable page-content panel (Feature 2) -->
+    <div class="ic-md" id="ic-md" data-empty="1">
+      <div class="ic-md-head">
+        <span class="ic-md-title" id="ic-md-title">Page content</span>
+        <span class="ic-spacer"></span>
+        <button id="ic-md-copy" class="ic-primary" title="Copy all content to clipboard">📋 Copy</button>
+        <button id="ic-md-close" title="Close">&times;</button>
+      </div>
+      <textarea id="ic-md-text" readonly spellcheck="false" placeholder="Page content will appear here..."></textarea>
     </div>
 
     <!-- Live transcript partial -->

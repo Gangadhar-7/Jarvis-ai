@@ -227,6 +227,7 @@ class Backend {
       "- If asked to draw, include a small readable ASCII diagram.",
       "",
       "CODING QUESTIONS (DSA / ALGORITHM / IMPLEMENTATION):",
+      "- Write code in Python 3 by default. Use a different language ONLY when the question or task text explicitly asks for it (e.g. \"in Java\", \"use C++\", \"write this in JavaScript\"). A language merely visible in an editor, template, starter code or page selector is NOT an explicit request: still answer in Python and translate any given signature into idiomatic Python (for example a LeetCode `class Solution` becomes `class Solution:` with the same method name and type hints).",
       "- Output ONLY the solution: the function or class needed to solve the problem. Nothing else in the code block.",
       "- Do NOT include unit tests, test cases, example runs, `if __name__ == \"__main__\"`, CLI entrypoints, `unittest`, `pytest`, `assert` demo blocks, or sample driver code. Never.",
       "- Do NOT include mocks, fake agents, hard-coded outputs, or placeholder data.",
@@ -453,6 +454,7 @@ class Backend {
     const keys = this.config?.apiKeys || {};
     const first = (value) => Array.isArray(value) ? value[0] : value;
     const candidates = [];
+    if (first(keys.anthropic)) candidates.push({ provider: 'anthropic', apiKey: first(keys.anthropic), model: 'claude-sonnet-5-5' });
     if (keys.cerebras?.[0]) candidates.push({ provider: 'cerebras', apiKey: keys.cerebras[0], model: 'gpt-oss-120b' });
     // The second Cerebras key is reserved for the requested image role. GPT-OSS
     // is text-only, so actual screenshots use a vision-capable provider below.
@@ -503,7 +505,7 @@ class Backend {
       }
 
       // Check if we have API key
-      if (!this.config || !this.config.apiKey) {
+      if (!this.config || !this.getAnswerCandidates().length) {
         this.send('error', 'No API key configured. Add api-keys.json in root folder.');
         return { ok: false };
       }
@@ -605,8 +607,13 @@ class Backend {
     const keys = this.config?.apiKeys || {};
     const first = (value) => Array.isArray(value) ? value[0] : value;
     return [
-      keys.cerebras?.[1] && { provider: 'cerebras', model: 'gemma-4-31b', apiKey: keys.cerebras[1] },
-      keys.cerebras?.[2] && { provider: 'cerebras', model: 'gemma-4-31b', apiKey: keys.cerebras[2] },
+      // Sonnet read every line and number correctly on dense screenshots in
+      // benchmarks; Haiku dropped lines and digits, so it is only a late fallback.
+      first(keys.anthropic) && { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKey: first(keys.anthropic) },
+      // gemma-4-31b is archived on Cerebras; qwen-3.8-27b is the vision-capable replacement.
+      keys.cerebras?.[1] && { provider: 'cerebras', model: 'qwen-3.8-27b', apiKey: keys.cerebras[1] },
+      keys.cerebras?.[2] && { provider: 'cerebras', model: 'qwen-3.8-27b', apiKey: keys.cerebras[2] },
+      first(keys.anthropic) && { provider: 'anthropic', model: 'claude-haiku-4-5-20251001', apiKey: first(keys.anthropic) },
       first(keys.gemini) && { provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: first(keys.gemini) },
       first(keys.openrouter) && { provider: 'openrouter', model: 'google/gemini-2.5-flash', apiKey: first(keys.openrouter) },
     ].filter(Boolean);
@@ -616,6 +623,7 @@ class Backend {
     const keys = this.config?.apiKeys || {};
     const first = (value) => Array.isArray(value) ? value[0] : value;
     return [
+      first(keys.anthropic) && { provider: 'anthropic', model: 'claude-sonnet-5-5', apiKey: first(keys.anthropic) },
       keys.cerebras?.[1] && { provider: 'cerebras', model: 'gpt-oss-120b', apiKey: keys.cerebras[1] },
       keys.cerebras?.[2] && { provider: 'cerebras', model: 'gpt-oss-120b', apiKey: keys.cerebras[2] },
       first(keys.gemini) && { provider: 'gemini', model: 'gemini-3.5-flash-lite', apiKey: first(keys.gemini) },
@@ -656,9 +664,18 @@ class Backend {
     try {
       this.send('answer-chunk', '📸 Capturing screen...\n\n');
       const { desktopCapturer } = require('electron');
+      // Capture at native pixel size (capped) - shrinking to 960x540 made small
+      // code/text unreadable and the vision model transcribed it wrongly.
+      const { screen } = require('electron');
+      const display = screen.getPrimaryDisplay();
+      const scale = display.scaleFactor || 1;
+      const nativeW = Math.round(display.size.width * scale);
+      const nativeH = Math.round(display.size.height * scale);
+      const MAX_EDGE = 1920;
+      const fit = Math.min(1, MAX_EDGE / Math.max(nativeW, nativeH));
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
-        thumbnailSize: { width: 960, height: 540 },
+        thumbnailSize: { width: Math.round(nativeW * fit), height: Math.round(nativeH * fit) },
       });
       if (!sources.length) throw new Error('No screens found to capture');
 
@@ -666,83 +683,20 @@ class Backend {
       const dataUrl = thumbnail.toDataURL();
       const size = thumbnail.getSize();
       this.send('answer-chunk', `✓ Screen captured (${size.width}x${size.height})\n\n`);
-      this.send('answer-chunk', '👁 Reading the screen with Gemma...\n\n');
+      this.send('answer-chunk', '👁 Reading the screen...\n\n');
 
-      // Stage 1: vision models only extract the task. They do not design or code.
-      const extractionPrompt = [
-        'Read the screenshot carefully. Do NOT solve the task.',
-        'Extract all information needed by a separate coding/reasoning model.',
-        'Preserve exact names, numbers, constraints, functional requirements, non-functional requirements, acceptance criteria, edge cases, requested output format, and visible code.',
-        'Distinguish mandatory requirements from examples or optional guidance.',
-        screenInstruction ? `The user specifically asked: ${screenInstruction}` : '',
-        'Return a clear structured text transcription. Do not add assumptions.',
-      ].filter(Boolean).join('\n');
-
-      const extractionMessages = [{
-        role: 'user',
-        content: [
-          { type: 'text', text: extractionPrompt },
-          { type: 'image_url', image_url: { url: dataUrl } },
-        ],
-      }];
       const extracted = await this.collectFromCandidates(
         this.getVisionExtractionCandidates(),
-        extractionMessages,
+        this.buildExtractionMessages(dataUrl, screenInstruction),
         { temperature: 0.1, max_tokens: 2400, signal: abortController.signal },
       );
+      console.log(`[backend] Screen extracted via ${extracted.candidate.model} (${extracted.text.length} chars):
+${extracted.text.slice(0, 1500)}`);
+      this.send('answer-chunk', `🧠 Solving...
 
-      this.send('answer-chunk', `🧠 Solving with gpt-oss-120b...\n\n`);
+`);
 
-      // Stage 2: a stronger text/coding model reasons over Gemma's transcription.
-      const solutionMessages = [
-        { role: 'system', content: this.buildSystemPrompt() },
-        {
-          role: 'user',
-          content: [
-            'Solve the screen task below. The extracted screen text is the source of truth.',
-            screenInstruction ? `User instruction: ${screenInstruction}` : '',
-            'For coding/DSA tasks: output ONLY the solution function or class — no unit tests, no test cases, no `if __name__ == \"__main__\"`, no CLI entrypoint, no example usage, no mocks, no placeholder data. Keep code comments minimal. After the code, give a short Approach explanation (idea in 2-4 lines + time/space complexity). One code block only.',
-            'Do not use mocks, fake agents, hard-coded LLM outputs, placeholder data, or an unrelated generic SDK wrapper unless the task explicitly requires mocks.',
-            'Honor every acceptance criterion. Do not introduce deployment or cloud architecture unless requested.',
-            '',
-            'EXTRACTED SCREEN TEXT:',
-            extracted.text,
-          ].filter(Boolean).join('\n'),
-        },
-      ];
-
-      let lastError;
-      for (const candidate of this.getScreenAnswerCandidates()) {
-        try {
-          let fullAnswer = '';
-          const stream = createProvider(candidate.provider, candidate.apiKey).streamChat(solutionMessages, {
-            model: candidate.model,
-            temperature: 0.2,
-            max_tokens: 3500,
-            signal: abortController.signal,
-          });
-          for await (const chunk of stream) {
-            fullAnswer += chunk;
-            this.send('answer-chunk', chunk);
-          }
-          if (!fullAnswer.trim()) throw new Error(`${candidate.model} returned an empty response`);
-          state.screenContext = [
-            'Extracted screen task:',
-            extracted.text,
-            '',
-            'Latest solution:',
-            fullAnswer.trim(),
-          ].join('\n');
-          this.send('answer-done');
-          console.log(`[backend] Screen solved via ${candidate.model}`);
-          return { ok: true };
-        } catch (error) {
-          if (error.name === 'AbortError') throw error;
-          lastError = error;
-          console.warn(`[backend] ${candidate.model} solution failed; trying fallback`);
-        }
-      }
-      throw lastError || new Error('No screen-answer provider configured');
+      return await this.solveExtractedTask(extracted.text, screenInstruction, abortController);
     } catch (error) {
       if (error.name !== 'AbortError') {
         console.error('[backend] Screen pipeline error:', error);
@@ -753,6 +707,231 @@ class Backend {
     } finally {
       state.currentAnswerAbort = null;
     }
+  }
+
+  // Stage 2 shared by Analyse Screen and Analyse Webpage: streams a solution for
+  // the extracted task, trying each candidate model in order.
+  async solveExtractedTask(extractedText, screenInstruction, abortController) {
+    const solutionMessages = this.buildSolutionMessages(extractedText, screenInstruction);
+    let lastError;
+    for (const candidate of this.getScreenAnswerCandidates()) {
+      try {
+        let fullAnswer = '';
+        const stream = createProvider(candidate.provider, candidate.apiKey).streamChat(solutionMessages, {
+          model: candidate.model,
+          temperature: 0.2,
+          max_tokens: 3500,
+          signal: abortController.signal,
+        });
+        for await (const chunk of stream) {
+          fullAnswer += chunk;
+          this.send('answer-chunk', chunk);
+        }
+        if (!fullAnswer.trim()) throw new Error(`${candidate.model} returned an empty response`);
+        this.setScreenContext(extractedText, fullAnswer.trim());
+        this.send('answer-done');
+        console.log(`[backend] Task solved via ${candidate.model}`);
+        return { ok: true };
+      } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        lastError = error;
+        console.warn(`[backend] ${candidate.model} solution failed; trying fallback`);
+      }
+    }
+    throw lastError || new Error('No screen-answer provider configured');
+  }
+
+  // Reads the page open in the user's browser without showing anything: the URL
+  // comes from the browser's address bar and the page is loaded in a hidden window.
+  async analyseWebpage(screenInstruction = '') {
+    if (!state.active) {
+      this.send('error', 'No active session');
+      return { ok: false };
+    }
+
+    const abortController = new AbortController();
+    state.currentAnswerAbort = abortController;
+    const abortIfCancelled = () => {
+      if (abortController.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    };
+
+    try {
+      this.send('answer-chunk', '🌐 Reading webpage...\n\n');
+      const { getActiveBrowserUrl, readPage } = require('./webpage');
+      const url = await getActiveBrowserUrl();
+      abortIfCancelled();
+      const page = await readPage(url);
+      abortIfCancelled();
+
+      const MAX_CHARS = 30000;
+      const parts = [`Page title: ${page.title}`, `Page URL: ${page.url}`];
+      if (page.editors.length) {
+        parts.push('', 'CODE EDITOR CONTENTS (verbatim):');
+        page.editors.forEach((code, i) => parts.push(`--- editor ${i + 1} ---`, code));
+      }
+      parts.push('', 'PAGE TEXT:', page.text);
+      const extractedText = parts.join('\n').slice(0, MAX_CHARS);
+      console.log(`[backend] Webpage read: ${page.title} (${page.text.length} chars text, ${page.editors.length} editors)`);
+
+      // A login wall or an empty client-rendered shell has nothing to solve from.
+      if (page.text.trim().length < 150 && !page.editors.length) {
+        throw new Error('The page had no readable content (it may need a login). Use Analyse Screen instead.');
+      }
+
+      this.send('answer-chunk', '🧠 Solving...\n\n');
+      return await this.solveExtractedTask(extractedText, screenInstruction, abortController);
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        console.error('[backend] Webpage pipeline error:', error);
+        this.send('error', `Webpage analysis failed: ${error.message || error}`);
+        this.send('answer-done');
+      }
+      return { ok: false };
+    } finally {
+      state.currentAnswerAbort = null;
+    }
+  }
+
+  // ── Live page reader (UI Automation, no new tab/window) ────────────────────
+  // Pulls the text straight from the accessibility tree of the page already open
+  // in the front-most browser. Sees the real logged-in/dynamic page and works
+  // even when the page blocks copy/paste or text selection.
+  async readLivePage() {
+    const { readActivePage } = require('./webpage');
+    return await readActivePage();
+  }
+
+  // Turn the extracted page into clean, copyable Markdown.
+  pageToMarkdown(page) {
+    const title = (page.title || '')
+      .replace(/\s*[-–—|]\s*(Google Chrome|Microsoft\.?\s?Edge|Mozilla Firefox|Brave|Opera|Vivaldi|Arc)\s*$/i, '')
+      .trim();
+    const body = (page.text || '')
+      .replace(/\r/g, '')
+      .split('\n')
+      .map((l) => l.replace(/[ \t]+$/, ''))
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    const out = [];
+    if (title) out.push(`# ${title}`);
+    if (page.url) out.push('', `> Source: ${page.url}`);
+    out.push('', body, '');
+    return out.join('\n');
+  }
+
+  // Feature 2: return the live page as copyable Markdown (no AI, no session).
+  async getPageMarkdown() {
+    try {
+      const page = await this.readLivePage();
+      if ((page.text || '').trim().length < 20) {
+        return { ok: false, error: 'The page exposed no readable content (it may need a login or block accessibility).' };
+      }
+      const markdown = this.pageToMarkdown(page);
+      console.log(`[backend] Page markdown read: ${page.title} (${markdown.length} chars)`);
+      return { ok: true, markdown, title: page.title || '', url: page.url || '' };
+    } catch (error) {
+      console.error('[backend] getPageMarkdown error:', error);
+      return { ok: false, error: error.message || String(error) };
+    }
+  }
+
+  // Feature 1: read the live open page (no new tab) and solve/answer it.
+  async analyseLivePage(instruction = '') {
+    if (!state.active) {
+      this.send('error', 'No active session');
+      return { ok: false };
+    }
+
+    const abortController = new AbortController();
+    state.currentAnswerAbort = abortController;
+    const abortIfCancelled = () => {
+      if (abortController.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+    };
+
+    try {
+      this.send('answer-chunk', '🧩 Reading the live page (no new tab)...\n\n');
+      const page = await this.readLivePage();
+      abortIfCancelled();
+
+      if (page.text.trim().length < 80) {
+        throw new Error('The page had no readable content (it may need a login). Use Analyse Screen instead.');
+      }
+
+      const MAX_CHARS = 30000;
+      const extractedText = [
+        `Page title: ${page.title}`,
+        `Page URL: ${page.url}`,
+        '',
+        'PAGE TEXT (read live from the browser tab already open):',
+        page.text,
+      ].join('\n').slice(0, MAX_CHARS);
+      console.log(`[backend] Live page read: ${page.title} (${page.text.length} chars)`);
+
+      this.send('answer-chunk', '🧠 Solving...\n\n');
+      return await this.solveExtractedTask(extractedText, instruction, abortController);
+    } catch (error) {
+      if (error.name !== 'AbortError') {
+        console.error('[backend] Live page pipeline error:', error);
+        this.send('error', `Read Page failed: ${error.message || error}`);
+        this.send('answer-done');
+      }
+      return { ok: false };
+    } finally {
+      state.currentAnswerAbort = null;
+    }
+  }
+
+  setScreenContext(extractedText, answer) {
+    state.screenContext = [
+      'Extracted screen task:',
+      extractedText,
+      '',
+      'Latest solution:',
+      answer,
+    ].join('\n');
+  }
+
+  buildExtractionMessages(dataUrl, screenInstruction) {
+    // Vision models only extract the task. They do not design or code.
+    const extractionPrompt = [
+      'Read the screenshot carefully. Do NOT solve the task.',
+      'Transcribe ALL visible text VERBATIM, line by line, in order, including comments, docstrings, examples, rules, numbers and units (e.g. "within 60 seconds"), and any code. Never paraphrase, summarize, merge or skip lines, and never invent text. If something is unreadable, write [unreadable] instead of guessing.',
+      'Extract all information needed by a separate coding/reasoning model.',
+      'Preserve exact names, numbers, constraints, functional requirements, non-functional requirements, acceptance criteria, edge cases, requested output format, and visible code.',
+      'Distinguish mandatory requirements from examples or optional guidance.',
+      screenInstruction ? `The user specifically asked: ${screenInstruction}` : '',
+      'Return a clear structured text transcription. Do not add assumptions.',
+    ].filter(Boolean).join('\n');
+    return [{
+      role: 'user',
+      content: [
+        { type: 'text', text: extractionPrompt },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ],
+    }];
+  }
+
+  buildSolutionMessages(extractedText, screenInstruction) {
+    // A stronger text/coding model reasons over the vision transcription.
+    return [
+      { role: 'system', content: this.buildSystemPrompt() },
+      {
+        role: 'user',
+        content: [
+          'Solve the screen task below. The extracted screen text is the source of truth.',
+          'Use the EXACT input format, numbers and thresholds stated in it (e.g. integer timestamps, a 60-second window). Never invent a different format, window or rule; if a detail is unreadable, state the assumption in one line.',
+          screenInstruction ? `User instruction: ${screenInstruction}` : '',
+          'Write code in Python 3 by default. Use another language ONLY if the task text or the user instruction explicitly asks for it (e.g. "in Java", "use C++"). A language merely shown in an editor, template, starter code or language dropdown is NOT an explicit request: answer in Python and translate any given signature into idiomatic Python, keeping the required method/function names.',
+          'For coding/DSA tasks: output ONLY the solution function or class — no unit tests, no test cases, no `if __name__ == \"__main__\"`, no CLI entrypoint, no example usage, no mocks, no placeholder data. Keep code comments minimal. After the code, give a short Approach explanation (idea in 2-4 lines + time/space complexity). One code block only.',
+          'Do not use mocks, fake agents, hard-coded LLM outputs, placeholder data, or an unrelated generic SDK wrapper unless the task explicitly requires mocks.',
+          'Honor every acceptance criterion. Do not introduce deployment or cloud architecture unless requested.',
+          '',
+          'EXTRACTED SCREEN TEXT:',
+          extractedText,
+        ].filter(Boolean).join('\n'),
+      },
+    ];
   }
 
   async transcribeAudio(base64Wav) {

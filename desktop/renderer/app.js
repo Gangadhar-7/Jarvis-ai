@@ -81,6 +81,14 @@ const exitBtn = document.getElementById('ic-exit');
 const clearBtn = document.getElementById('ic-clear');
 const answerBtn = document.getElementById('ic-answer');
 const analyseBtn = document.getElementById('ic-analyse');
+const analyseWebBtn = document.getElementById('ic-analyse-web');
+const readPageBtn = document.getElementById('ic-read-page');
+const copyPageBtn = document.getElementById('ic-copy-page');
+const mdPanel = document.getElementById('ic-md');
+const mdTitle = document.getElementById('ic-md-title');
+const mdText = document.getElementById('ic-md-text');
+const mdCopy = document.getElementById('ic-md-copy');
+const mdClose = document.getElementById('ic-md-close');
 const status = document.getElementById('ic-status');
 const live = document.getElementById('ic-live');
 const err = document.getElementById('ic-err');
@@ -198,6 +206,67 @@ function setupEventListeners() {
     } catch (error) {
       showError(error.message);
     }
+  });
+
+  analyseWebBtn.addEventListener('click', async () => {
+    try {
+      await window.electronAPI.analyseWebpage();
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+
+  // Feature 1: read the LIVE open page (no new tab) via backend UI Automation and solve it.
+  readPageBtn.addEventListener('click', async () => {
+    try {
+      // Start a fresh answer card so streamed chunks don't append to an old answer.
+      currentAnswer = '';
+      currentQuestion = 'Live page content';
+      body.innerHTML = '';
+      await window.electronAPI.readLivePage();
+    } catch (error) {
+      showError(error.message);
+    }
+  });
+
+  // Feature 2: read the LIVE page content and show it as copyable Markdown.
+  copyPageBtn.addEventListener('click', async () => {
+    const label = copyPageBtn.textContent;
+    copyPageBtn.disabled = true;
+    copyPageBtn.textContent = 'Reading…';
+    try {
+      const res = await window.electronAPI.getPageMarkdown();
+      if (!res || !res.ok) {
+        showError((res && res.error) || 'Could not read the open page');
+        return;
+      }
+      mdText.value = res.markdown || '';
+      mdTitle.textContent = res.title ? res.title : 'Page content';
+      mdPanel.removeAttribute('data-empty');
+      mdText.scrollTop = 0;
+    } catch (error) {
+      showError(error.message);
+    } finally {
+      copyPageBtn.disabled = false;
+      copyPageBtn.textContent = label;
+    }
+  });
+
+  // Copy the extracted content to the clipboard (bypasses page copy-locks).
+  mdCopy.addEventListener('click', () => {
+    const text = mdText.value || '';
+    let ok = false;
+    try { ok = window.electronAPI.copyText(text); } catch { ok = false; }
+    if (!ok) {
+      try { mdText.focus(); mdText.select(); ok = document.execCommand('copy'); } catch { ok = false; }
+    }
+    const prev = mdCopy.textContent;
+    mdCopy.textContent = ok ? '✓ Copied' : 'Copy failed';
+    setTimeout(() => { mdCopy.textContent = prev; }, 1500);
+  });
+
+  mdClose.addEventListener('click', () => {
+    mdPanel.setAttribute('data-empty', '1');
   });
 
   // Manual input
@@ -394,6 +463,9 @@ function updateUI() {
     clearBtn.disabled = true;
     answerBtn.disabled = true;
     analyseBtn.disabled = true;
+    analyseWebBtn.disabled = true;
+    readPageBtn.disabled = true;
+    copyPageBtn.disabled = false; // Copy Page is independent of the session
   } else if (sessionPaused) {
     // Paused: Show Resume, hide Start/Pause
     startBtn.hidden = true;
@@ -403,6 +475,9 @@ function updateUI() {
     clearBtn.disabled = false;
     answerBtn.disabled = true;
     analyseBtn.disabled = true;
+    analyseWebBtn.disabled = true;
+    readPageBtn.disabled = true;
+    copyPageBtn.disabled = false;
   } else {
     // Active: Show Pause, hide Start/Resume
     startBtn.hidden = true;
@@ -412,6 +487,9 @@ function updateUI() {
     clearBtn.disabled = false;
     answerBtn.disabled = false;
     analyseBtn.disabled = false;
+    analyseWebBtn.disabled = false;
+    readPageBtn.disabled = false;
+    copyPageBtn.disabled = false;
   }
 }
 

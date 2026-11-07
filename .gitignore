@@ -1,6 +1,8 @@
 # Local secrets / personal data - never commit
 api-keys.txt
 api-keys.json
+*api-keys*.json
+*api-keys*.txt
 resume.txt
 resume.md
 job-description.txt
@@ -12,6 +14,10 @@ jd.md
 .env.*
 secrets/
 *.key
+
+# Local backups (may contain key/secret copies) and Windows device-name junk
+.backups/
+nul
 
 # OS / editor noise
 .DS_Store
